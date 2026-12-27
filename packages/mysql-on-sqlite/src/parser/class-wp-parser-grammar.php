@@ -5,7 +5,7 @@
  *
  * This class represents a parser grammar that can be consumed by WP_Parser.
  * It loads a compressed grammar from a PHP array, inflates it to an internal
- * representation, and precomputes a lookup table for quick branch selection.
+ * representation, and selects the branches of a rule that a token can start.
  *
  * @TODO: Add more details about the grammar implementation.
  *
@@ -31,7 +31,6 @@ class WP_Parser_Grammar {
 	public $rules;
 	public $rule_names;
 	public $fragment_ids;
-	public $lookahead_is_match_possible = array();
 	public $lowest_non_terminal_id;
 	public $highest_terminal_id;
 
@@ -41,6 +40,16 @@ class WP_Parser_Grammar {
 	 * @var array<int, array{int, bool}>
 	 */
 	public $repetitions = array();
+
+	/**
+	 * Branches that can match when a token comes next, by rule ID and token ID.
+	 *
+	 * This is filled on demand by "get_branches()". A process needs only a small
+	 * part of all the combinations.
+	 *
+	 * @var array<int, array<int, array<int, int[]>>>
+	 */
+	public $branches_by_token = array();
 
 	public function __construct( array $rules ) {
 		$this->inflate( $rules );
@@ -52,6 +61,38 @@ class WP_Parser_Grammar {
 
 	public function get_rule_id( $rule_name ) {
 		return array_search( $rule_name, $this->rule_names, true );
+	}
+
+	/**
+	 * Get the branches of a rule that can match when the given token comes next.
+	 *
+	 * A branch is left out when its first symbol is another token, or a rule that
+	 * has no branch for the token. The parser would try such a branch and fail.
+	 * The order of the branches is preserved.
+	 *
+	 * @param  int $rule_id  The ID of a non-terminal rule.
+	 * @param  int $token_id The ID of the next token.
+	 * @return array<int, int[]> The branches that can match.
+	 */
+	public function get_branches( $rule_id, $token_id ): array {
+		if ( isset( $this->branches_by_token[ $rule_id ][ $token_id ] ) ) {
+			return $this->branches_by_token[ $rule_id ][ $token_id ];
+		}
+
+		$branches = array();
+		foreach ( $this->rules[ $rule_id ] as $branch ) {
+			$first_id = $branch[0];
+			if (
+				$first_id === $token_id
+				|| self::EMPTY_RULE_ID === $first_id
+				|| ( $first_id > $this->highest_terminal_id && $this->get_branches( $first_id, $token_id ) )
+			) {
+				$branches[] = $branch;
+			}
+		}
+
+		$this->branches_by_token[ $rule_id ][ $token_id ] = $branches;
+		return $branches;
 	}
 
 	/**
@@ -100,57 +141,6 @@ class WP_Parser_Grammar {
 				$zero_or_more = array_merge( $one_or_more, array( array( self::EMPTY_RULE_ID ) ) );
 				if ( $branches === $one_or_more || $branches === $zero_or_more ) {
 					$this->repetitions[ $rule_id ] = array( $item_id, $branches === $zero_or_more );
-				}
-			}
-		}
-
-		/**
-		 * Compute a rule => [token => true] lookup table for each rule
-		 * that starts with a terminal OR with another rule that already
-		 * has a lookahead mapping.
-		 *
-		 * This is similar to left-factoring the grammar, even if not quite
-		 * the same.
-		 *
-		 * This enables us to quickly bail out from checking branches that
-		 * cannot possibly match the current token. This increased the parser
-		 * speed by a whopping 80%!
-		 *
-		 * @TODO: Explore these possible next steps:
-		 *
-		 * * Compute a rule => [token => branch[]] list lookup table and only
-		 *   process the branches that have a chance of matching the current token.
-		 * * Actually left-factor the grammar as much as possible. This, however,
-		 *   could inflate the serialized grammar size.
-		 */
-		// 5 iterations seem to give us all the speed gains we can get from this.
-		for ( $i = 0; $i < 5; $i++ ) {
-			foreach ( $grammar['grammar'] as $rule_index => $branches ) {
-				$rule_id = $rule_index + $grammar['rules_offset'];
-				if ( isset( $this->lookahead_is_match_possible[ $rule_id ] ) ) {
-					continue;
-				}
-				$rule_lookup                                   = array();
-				$first_symbol_can_be_expanded_to_all_terminals = true;
-				foreach ( $branches as $branch ) {
-					$terminals                   = false;
-					$branch_starts_with_terminal = $branch[0] < $this->lowest_non_terminal_id;
-					if ( $branch_starts_with_terminal ) {
-						$terminals = array( $branch[0] );
-					} elseif ( isset( $this->lookahead_is_match_possible[ $branch[0] ] ) ) {
-						$terminals = array_keys( $this->lookahead_is_match_possible[ $branch[0] ] );
-					}
-
-					if ( false === $terminals ) {
-						$first_symbol_can_be_expanded_to_all_terminals = false;
-						break;
-					}
-					foreach ( $terminals as $terminal ) {
-						$rule_lookup[ $terminal ] = true;
-					}
-				}
-				if ( $first_symbol_can_be_expanded_to_all_terminals ) {
-					$this->lookahead_is_match_possible[ $rule_id ] = $rule_lookup;
 				}
 			}
 		}
