@@ -107,6 +107,24 @@ class WP_Parser_Node {
 	}
 
 	/**
+	 * Copy this tree, using other tokens in the place of its own.
+	 *
+	 * @param  WP_Parser_Token[] $tokens   The tokens to use.
+	 * @param  int               $position The position of the first token to use.
+	 *                                     It is moved after the last one.
+	 * @return WP_Parser_Node              The copy.
+	 */
+	public function copy_with_tokens( array $tokens, int &$position ): WP_Parser_Node {
+		$copy = clone $this;
+		foreach ( $this->children as $i => $child ) {
+			$copy->children[ $i ] = $child instanceof WP_Parser_Node
+				? $child->copy_with_tokens( $tokens, $position )
+				: $tokens[ $position++ ];
+		}
+		return $copy;
+	}
+
+	/**
 	 * Check if this node has any child nodes or tokens.
 	 *
 	 * @return bool True if this node has any child nodes or tokens, false otherwise.

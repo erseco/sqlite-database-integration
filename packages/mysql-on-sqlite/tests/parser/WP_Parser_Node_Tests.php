@@ -141,4 +141,36 @@ class WP_Parser_Node_Tests extends TestCase {
 			$root->get_descendant_tokens( 123 )
 		);
 	}
+
+	public function testCopyWithTokens(): void {
+		$input = '1 + 2, 3 + 4';
+		$one   = new WP_Parser_Token( 400, 0, 1, $input );
+		$plus  = new WP_Parser_Token( 300, 2, 1, $input );
+		$two   = new WP_Parser_Token( 400, 4, 1, $input );
+		$other = array(
+			new WP_Parser_Token( 200, 5, 1, $input ),
+			new WP_Parser_Token( 400, 7, 1, $input ),
+			new WP_Parser_Token( 300, 9, 1, $input ),
+			new WP_Parser_Token( 400, 11, 1, $input ),
+		);
+
+		$number = new WP_Parser_Node( 4, 'number' );
+		$number->append_child( $one );
+		$expr = new WP_Parser_Node( 3, 'expr' );
+		$expr->append_child( $number );
+		$expr->append_child( $plus );
+		$expr->append_child( $two );
+
+		$position = 1;
+		$copy     = $expr->copy_with_tokens( $other, $position );
+
+		$this->assertSame( 4, $position );
+		$this->assertSame( 3, $copy->rule_id );
+		$this->assertSame( 'expr', $copy->rule_name );
+		$this->assertSame( 'number', $copy->get_first_child_node()->rule_name );
+		$this->assertSame( array_slice( $other, 1 ), $copy->get_descendant_tokens() );
+
+		// The original tree doesn't change.
+		$this->assertSame( array( $one, $plus, $two ), $expr->get_descendant_tokens() );
+	}
 }

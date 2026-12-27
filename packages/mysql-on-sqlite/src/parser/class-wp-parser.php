@@ -15,6 +15,16 @@ class WP_Parser {
 	protected $tokens;
 	protected $position;
 
+	/**
+	 * The furthest token position that the parser has reached.
+	 *
+	 * The parser reads only the token at the current position. Therefore, what it
+	 * did so far can't depend on any token after this one.
+	 *
+	 * @var int
+	 */
+	private $furthest_position = 0;
+
 	public function __construct( WP_Parser_Grammar $grammar, array $tokens ) {
 		$this->grammar  = $grammar;
 		$this->tokens   = $tokens;
@@ -42,6 +52,9 @@ class WP_Parser {
 
 			if ( $this->tokens[ $this->position ]->id === $rule_id ) {
 				++$this->position;
+				if ( $this->position > $this->furthest_position ) {
+					$this->furthest_position = $this->position;
+				}
 				return $this->tokens[ $this->position - 1 ];
 			}
 			return false;
@@ -134,6 +147,10 @@ class WP_Parser {
 	 * fragment for each suffix of a long VALUES list would copy its children
 	 * a quadratic number of times.
 	 *
+	 * Items often repeat the token IDs of the previous one, such as the rows of
+	 * a VALUES list. The parser reads nothing else, so it would build the same
+	 * tree again. In that case, copy the tree of the previous item instead.
+	 *
 	 * @param int $rule_id Repetition fragment ID.
 	 * @return WP_Parser_Node|bool The matched items, true for an empty match, or false on failure.
 	 */
@@ -141,8 +158,22 @@ class WP_Parser {
 		list( $item_id, $allow_empty ) = $this->grammar->repetitions[ $rule_id ];
 
 		$node = new WP_Parser_Node( $rule_id, $this->grammar->rule_names[ $rule_id ] );
+		$item = null;
 		while ( true ) {
-			$item = $this->parse_recursive( $item_id );
+			$start             = $this->position;
+			$furthest_position = $this->furthest_position;
+			if ( $item instanceof WP_Parser_Node && $this->has_same_token_ids( $previous_start, $read_length ) ) {
+				$item = $item->copy_with_tokens( $this->tokens, $this->position );
+			} else {
+				$this->furthest_position = $start;
+				$item                    = $this->parse_recursive( $item_id );
+
+				// The token at the furthest position was read, too.
+				$read_length = $this->furthest_position - $start + 1;
+			}
+			$this->furthest_position = max( $furthest_position, $start + $read_length - 1 );
+			$previous_start          = $start;
+
 			if ( false === $item || true === $item ) {
 				// An empty match consumes no tokens, so it cannot be repeated.
 				break;
@@ -156,5 +187,25 @@ class WP_Parser {
 		}
 
 		return $node->has_child() ? $node : ( $allow_empty || true === $item );
+	}
+
+	/**
+	 * Check whether the tokens at the current position have the same IDs as
+	 * the tokens at an earlier position.
+	 *
+	 * @param  int  $start  The earlier position.
+	 * @param  int  $length The number of tokens to compare.
+	 * @return bool         Whether all the token IDs are the same.
+	 */
+	private function has_same_token_ids( int $start, int $length ): bool {
+		if ( $this->position + $length > count( $this->tokens ) ) {
+			return false;
+		}
+		for ( $i = 0; $i < $length; $i++ ) {
+			if ( $this->tokens[ $start + $i ]->id !== $this->tokens[ $this->position + $i ]->id ) {
+				return false;
+			}
+		}
+		return true;
 	}
 }
