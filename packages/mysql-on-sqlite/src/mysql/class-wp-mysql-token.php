@@ -190,6 +190,19 @@ class WP_MySQL_Token extends WP_Parser_Token {
 	}
 
 	/**
+	 * Point this token at the source text of another token with the same ID.
+	 *
+	 * @param WP_MySQL_Token $token The token to copy the source from.
+	 */
+	public function copy_source( WP_MySQL_Token $token ): void {
+		$this->start  = $token->start;
+		$this->length = $token->length;
+		$this->input  = $token->input;
+
+		$this->sql_mode_no_backslash_escapes_enabled = $token->sql_mode_no_backslash_escapes_enabled;
+	}
+
+	/**
 	 * Get the token representation as a string.
 	 *
 	 * This method is intended to be used only for testing and debugging purposes,
