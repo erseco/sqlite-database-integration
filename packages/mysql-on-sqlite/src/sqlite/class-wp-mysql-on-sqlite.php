@@ -499,6 +499,25 @@ class WP_MySQL_On_SQLite extends PDO {
 	);
 
 	/**
+	 * The maximum size of the syntax tree cache, in bytes.
+	 */
+	private const AST_CACHE_MAX_SIZE = 4 * 1024 * 1024;
+
+	/**
+	 * The maximum size of one entry of the syntax tree cache, in bytes.
+	 *
+	 * It keeps a few long statements from emptying the cache.
+	 */
+	private const AST_CACHE_MAX_ENTRY_SIZE = 512 * 1024;
+
+	/**
+	 * The approximate memory that a syntax tree takes per token, in bytes.
+	 *
+	 * It depends on the statement and the PHP version, from about 1100 to 1900.
+	 */
+	private const AST_CACHE_BYTES_PER_TOKEN = 1400;
+
+	/**
 	 * The version of the MySQL server that the driver is configured for.
 	 *
 	 * @var int
@@ -534,6 +553,22 @@ class WP_MySQL_On_SQLite extends PDO {
 	 * @var WP_MySQL_Parser|null
 	 */
 	private $mysql_parser = null;
+
+	/**
+	 * Syntax trees of recent statements, the least recently used first.
+	 *
+	 * The key is the sequence of token IDs of the statement.
+	 *
+	 * @var array<string, array{ key: string, ast: WP_Parser_Node, tokens: WP_MySQL_Token[], size: int }>
+	 */
+	private $ast_cache = array();
+
+	/**
+	 * The approximate size of the syntax tree cache, in bytes.
+	 *
+	 * @var int
+	 */
+	private $ast_cache_size = 0;
 
 	/**
 	 * The main database name.
@@ -1117,16 +1152,8 @@ class WP_MySQL_On_SQLite extends PDO {
 
 		try {
 			// Parse the MySQL query.
-			$parser = $this->create_parser( $query );
-			$parser->next_query();
-			$ast = $parser->get_query_ast();
-			if ( null === $ast ) {
-				throw $this->new_driver_exception( 'Failed to parse the MySQL query.' );
-			}
-
-			if ( $parser->next_query() ) {
-				throw $this->new_driver_exception( 'Multi-query is not supported.' );
-			}
+			$parsed_statement = $this->parse_statement( $query );
+			$ast              = $parsed_statement['ast'];
 
 			/*
 			 * Determine if we need to wrap the translated queries in a transaction.
@@ -1214,6 +1241,7 @@ class WP_MySQL_On_SQLite extends PDO {
 			}
 			$this->error_code = '00000';
 			$this->error_info = array( '00000', null, null );
+			$this->cache_ast( $parsed_statement );
 			return $stmt;
 		} catch ( Throwable $e ) {
 			/*
@@ -1649,6 +1677,80 @@ class WP_MySQL_On_SQLite extends PDO {
 	 */
 	public function execute_sqlite_query( string $sql, array $params = array() ): PDOStatement {
 		return $this->connection->query( $sql, $params );
+	}
+
+	/**
+	 * Parse a MySQL statement, or reuse the syntax tree of an earlier statement
+	 * with the same sequence of token IDs.
+	 *
+	 * The parser reads only token IDs, so the trees of the two statements differ
+	 * only in the source text of their tokens.
+	 *
+	 * A reused tree changes in place. Therefore, it leaves the cache here, and
+	 * "cache_ast()" returns it when the statement has finished. A nested query
+	 * can't change the tree meanwhile, and a failed statement discards it.
+	 *
+	 * @param  string $query The MySQL statement.
+	 * @return array{ key: string, ast: WP_Parser_Node, tokens: WP_MySQL_Token[], size: int }
+	 *                       The entry for the syntax tree cache.
+	 * @throws WP_MySQL_On_SQLite_Exception When the query is not a single valid statement.
+	 */
+	private function parse_statement( string $query ): array {
+		$parser = $this->create_parser( $query );
+		$tokens = $parser->get_tokens();
+		$key    = implode( ',', array_column( $tokens, 'id' ) );
+		$size   = strlen( $query ) + count( $tokens ) * self::AST_CACHE_BYTES_PER_TOKEN;
+
+		if ( isset( $this->ast_cache[ $key ] ) ) {
+			$entry = $this->ast_cache[ $key ];
+			unset( $this->ast_cache[ $key ] );
+			$this->ast_cache_size -= $entry['size'];
+
+			foreach ( $entry['tokens'] as $i => $token ) {
+				$token->copy_source( $tokens[ $i ] );
+			}
+			$entry['size'] = $size;
+			return $entry;
+		}
+
+		$parser->next_query();
+		$ast = $parser->get_query_ast();
+		if ( null === $ast ) {
+			throw $this->new_driver_exception( 'Failed to parse the MySQL query.' );
+		}
+
+		if ( $parser->next_query() ) {
+			throw $this->new_driver_exception( 'Multi-query is not supported.' );
+		}
+
+		return array(
+			'key'    => $key,
+			'ast'    => $ast,
+			'tokens' => $tokens,
+			'size'   => $size,
+		);
+	}
+
+	/**
+	 * Keep the syntax tree of a finished statement for the next one with the
+	 * same token IDs. Nothing can use the tree after this.
+	 *
+	 * @param array{ key: string, ast: WP_Parser_Node, tokens: WP_MySQL_Token[], size: int } $entry
+	 *        The entry, as returned by "parse_statement()".
+	 */
+	private function cache_ast( array $entry ): void {
+		// A nested query with the same token IDs may have added its own tree.
+		if ( $entry['size'] > self::AST_CACHE_MAX_ENTRY_SIZE || isset( $this->ast_cache[ $entry['key'] ] ) ) {
+			return;
+		}
+
+		$this->ast_cache[ $entry['key'] ] = $entry;
+		$this->ast_cache_size            += $entry['size'];
+		while ( $this->ast_cache_size > self::AST_CACHE_MAX_SIZE ) {
+			$oldest                = reset( $this->ast_cache );
+			$this->ast_cache_size -= $oldest['size'];
+			unset( $this->ast_cache[ $oldest['key'] ] );
+		}
 	}
 
 	/**

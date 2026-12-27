@@ -25,6 +25,15 @@ class WP_MySQL_Parser extends WP_Parser {
 	}
 
 	/**
+	 * Get the token stream of this parser.
+	 *
+	 * @return array<WP_Parser_Token> The parser tokens.
+	 */
+	public function get_tokens(): array {
+		return $this->tokens;
+	}
+
+	/**
 	 * Parse the next query from the input SQL string.
 	 *
 	 * This method reads tokens until a query is parsed, or the parsing fails.
