@@ -47,21 +47,17 @@ class WP_Parser {
 			return false;
 		}
 
-		$branches = $this->grammar->rules[ $rule_id ];
-		if ( ! count( $branches ) ) {
+		// Try only the branches that can match the current token.
+		$token_id = $this->tokens[ $this->position ]->id;
+		$branches = $this->grammar->branches_by_token[ $rule_id ][ $token_id ]
+			?? $this->grammar->get_branches( $rule_id, $token_id );
+		if ( ! $branches ) {
 			return false;
 		}
 
-		// Bail out from processing the current branch if none of its rules can
-		// possibly match the current token.
-		if ( isset( $this->grammar->lookahead_is_match_possible[ $rule_id ] ) ) {
-			$token_id = $this->tokens[ $this->position ]->id;
-			if (
-				! isset( $this->grammar->lookahead_is_match_possible[ $rule_id ][ $token_id ] ) &&
-				! isset( $this->grammar->lookahead_is_match_possible[ $rule_id ][ WP_Parser_Grammar::EMPTY_RULE_ID ] )
-			) {
-				return false;
-			}
+		// When only the empty "ε" branch is left, the rule matches no tokens.
+		if ( WP_Parser_Grammar::EMPTY_RULE_ID === $branches[0][0] ) {
+			return true;
 		}
 
 		if ( isset( $this->grammar->repetitions[ $rule_id ] ) ) {
